@@ -1,0 +1,117 @@
+import { app, BrowserWindow, ipcMain, shell } from 'electron'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { Database } from './persistence/database'
+
+const __dirnameResolved = path.dirname(fileURLToPath(import.meta.url))
+
+let mainWindow: BrowserWindow | null = null
+let database: Database | null = null
+let refreshTimer: NodeJS.Timeout | null = null
+
+async function createMainWindow() {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 840,
+    webPreferences: {
+      preload: path.join(__dirnameResolved, '../preload/preload.cjs'),
+      sandbox: false,
+    },
+    show: false,
+  })
+
+  win.once('ready-to-show', () => win.show())
+
+  if (!app.isPackaged) {
+    await win.loadURL('http://localhost:5173')
+    win.webContents.openDevTools({ mode: 'detach' })
+  } else {
+    await win.loadFile(path.join(__dirnameResolved, '../../dist/index.html'))
+  }
+
+  return win
+}
+
+function registerIpcHandlers(db: Database) {
+  ipcMain.handle('db:importCsv', async (_e, payload: { filePath: string; mapping: Record<string, string> }) => {
+    return db.importCsv(payload.filePath, payload.mapping)
+  })
+  ipcMain.handle('db:addCsvSource', async (_e, payload: { filePath: string; mapping: Record<string, string> }) => {
+    return db.addCsvSource(payload.filePath, payload.mapping)
+  })
+  ipcMain.handle('db:listSources', async () => db.listSources())
+  ipcMain.handle('db:runAllSources', async () => db.runAllSources())
+
+  ipcMain.handle('metrics:getSummary', async (_e, payload: { range: { from: string; to: string } }) => {
+    return db.getSummaryMetrics(payload.range.from, payload.range.to)
+  })
+
+  ipcMain.handle('metrics:compareChannels', async (_e, payload: { range: { from: string; to: string } }) => {
+    return db.getChannelComparisons(payload.range.from, payload.range.to)
+  })
+
+  ipcMain.handle('metrics:funnel', async (_e, payload: { range: { from: string; to: string } }) => {
+    return db.getFunnel(payload.range.from, payload.range.to)
+  })
+
+  ipcMain.handle('budget:advice', async (_e, payload: { range: { from: string; to: string }; budget: number }) => {
+    return db.getBudgetAdvice(payload.range.from, payload.range.to, payload.budget)
+  })
+
+  ipcMain.handle('app:openExternal', async (_e, url: string) => {
+    await shell.openExternal(url)
+    return true
+  })
+
+  ipcMain.handle('scheduler:set', async (_e, payload: { minutes: number }) => {
+    if (refreshTimer) {
+      clearInterval(refreshTimer)
+      refreshTimer = null
+    }
+    if (payload.minutes > 0) {
+      database.setSetting('refreshMinutes', String(payload.minutes))
+      refreshTimer = setInterval(() => {
+        try {
+          database?.runAllSources()
+        } catch (err) {
+          // ignore periodic errors
+        }
+      }, payload.minutes * 60 * 1000)
+    } else {
+      database.setSetting('refreshMinutes', '0')
+    }
+    return { ok: true }
+  })
+
+  ipcMain.handle('scheduler:get', async () => {
+    const val = database.getSetting('refreshMinutes')
+    return { minutes: Number(val || 0) }
+  })
+}
+
+app.whenReady().then(async () => {
+  database = new Database(path.join(app.getPath('userData'), 'marketing.db'))
+  database.init()
+
+  mainWindow = await createMainWindow()
+  registerIpcHandlers(database)
+  // Boot existing scheduler
+  const minutes = Number(database.getSetting('refreshMinutes') || 0)
+  if (minutes > 0) {
+    refreshTimer = setInterval(() => {
+      try {
+        database?.runAllSources()
+      } catch {}
+    }, minutes * 60 * 1000)
+  }
+
+  app.on('activate', async () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      mainWindow = await createMainWindow()
+    }
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit()
+})
