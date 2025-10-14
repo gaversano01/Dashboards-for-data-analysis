@@ -66,6 +66,28 @@ function registerIpcHandlers(db: Database) {
     return db.getBudgetAdvice(payload.range.from, payload.range.to, payload.budget)
   })
 
+  // Flexible metrics / values
+  ipcMain.handle(
+    'metrics:query',
+    async (
+      _e,
+      payload: {
+        from: string
+        to: string
+        groupBy?: 'channel' | 'campaign' | 'date' | 'provider'
+        metrics: Array<'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'>
+        filters?: { channel?: string[]; campaign?: string[]; provider?: string[] }
+        orderBy?: { field: 'group' | 'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'; dir: 'asc' | 'desc' }
+        limit?: number
+      }
+    ) => db.queryMetrics(payload)
+  )
+  ipcMain.handle(
+    'metrics:distinct',
+    async (_e, payload: { field: 'channel' | 'campaign' | 'provider'; from?: string; to?: string; q?: string; limit?: number }) =>
+      db.distinctValues(payload)
+  )
+
   // Views persistence
   ipcMain.handle('views:create', async (_e, payload: { name: string; route: string; state: unknown }) => db.createView(payload.name, payload.route, payload.state))
   ipcMain.handle('views:list', async (_e, route?: string) => db.listViews(route))

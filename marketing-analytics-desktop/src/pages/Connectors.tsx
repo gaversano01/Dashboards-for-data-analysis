@@ -26,6 +26,7 @@ export function Connectors() {
   return (
     <div style={{ display: 'grid', gap: 16, maxWidth: 720 }}>
       <h2>Connectors</h2>
+      <p style={{ color: '#555' }}>Configure OAuth apps and tokens. Data fetch jobs will be added to pull campaigns and spend into the unified table.</p>
       <div style={{ display: 'flex', gap: 8 }}>
         <label>Provider</label>
         <select value={provider} onChange={(e) => setProvider(e.target.value as Provider)}>
@@ -51,7 +52,7 @@ export function Connectors() {
         <div>Access: {token?.accessToken ? token.accessToken.slice(0, 8) + '…' : '—'}</div>
         <div>Refresh: {token?.refreshToken ? token.refreshToken.slice(0, 8) + '…' : '—'}</div>
         <div>Expiry: {token?.expiryEpoch ? new Date(token.expiryEpoch * 1000).toISOString() : '—'}</div>
-        <small>OAuth login flow will be added to open provider auth in browser and capture redirect.</small>
+        <small>OAuth login flow stub: a future update will start the provider login and store tokens automatically.</small>
       </fieldset>
 
       {msg && <div>{msg}</div>}

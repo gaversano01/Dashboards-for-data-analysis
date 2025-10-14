@@ -22,6 +22,16 @@ export interface Api {
   compareChannels: (range: { from: string; to: string }) => Promise<any[]>
   funnel: (range: { from: string; to: string }) => Promise<Array<{ stage: string; value: number }>>
   budgetAdvice: (range: { from: string; to: string }, budget: number) => Promise<{ budget: number; allocations: Array<{ channel: string; amount: number }> }>
+  queryMetrics: (payload: {
+    from: string
+    to: string
+    groupBy?: 'channel' | 'campaign' | 'date' | 'provider'
+    metrics: Array<'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'>
+    filters?: { channel?: string[]; campaign?: string[]; provider?: string[] }
+    orderBy?: { field: 'group' | 'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'; dir: 'asc' | 'desc' }
+    limit?: number
+  }) => Promise<Array<any>>
+  distinctValues: (payload: { field: 'channel' | 'campaign' | 'provider'; from?: string; to?: string; q?: string; limit?: number }) => Promise<string[]>
   openExternal: (url: string) => Promise<boolean>
 }
 
