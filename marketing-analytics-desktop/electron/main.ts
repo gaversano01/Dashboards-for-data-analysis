@@ -42,6 +42,14 @@ function registerIpcHandlers(db: Database) {
   ipcMain.handle('db:listSources', async () => db.listSources())
   ipcMain.handle('db:runAllSources', async () => db.runAllSources())
 
+  // Connectors: configs and tokens
+  ipcMain.handle('connector:saveConfig', async (_e, payload: { provider: string; config: { clientId: string; clientSecret: string; redirectUri: string; scopes: string[] } }) => {
+    return db.saveConnectorConfig(payload.provider, payload.config)
+  })
+  ipcMain.handle('connector:getConfig', async (_e, provider: string) => db.getConnectorConfig(provider))
+  ipcMain.handle('connector:saveToken', async (_e, payload: { provider: string; token: { accessToken: string; refreshToken?: string; expiryEpoch?: number } }) => db.saveOAuthToken(payload.provider, payload.token))
+  ipcMain.handle('connector:getToken', async (_e, provider: string) => db.getOAuthToken(provider))
+
   ipcMain.handle('metrics:getSummary', async (_e, payload: { range: { from: string; to: string } }) => {
     return db.getSummaryMetrics(payload.range.from, payload.range.to)
   })
@@ -57,6 +65,11 @@ function registerIpcHandlers(db: Database) {
   ipcMain.handle('budget:advice', async (_e, payload: { range: { from: string; to: string }; budget: number }) => {
     return db.getBudgetAdvice(payload.range.from, payload.range.to, payload.budget)
   })
+
+  // Views persistence
+  ipcMain.handle('views:create', async (_e, payload: { name: string; route: string; state: unknown }) => db.createView(payload.name, payload.route, payload.state))
+  ipcMain.handle('views:list', async (_e, route?: string) => db.listViews(route))
+  ipcMain.handle('views:delete', async (_e, id: number) => db.deleteView(id))
 
   ipcMain.handle('app:openExternal', async (_e, url: string) => {
     await shell.openExternal(url)

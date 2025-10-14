@@ -14,6 +14,11 @@ export type CampaignRow = {
   revenue: number
 }
 
+export type NormalizedEventRow = CampaignRow & {
+  provider?: string
+  sourceId?: string
+}
+
 export class Database {
   private db: DatabaseSql.Database
 
@@ -34,10 +39,13 @@ export class Database {
         spend REAL DEFAULT 0,
         leads INTEGER DEFAULT 0,
         opportunities INTEGER DEFAULT 0,
-        revenue REAL DEFAULT 0
+        revenue REAL DEFAULT 0,
+        provider TEXT,
+        source_id TEXT
       );
       CREATE INDEX IF NOT EXISTS idx_events_date ON events(date);
       CREATE INDEX IF NOT EXISTS idx_events_channel ON events(channel);
+      CREATE INDEX IF NOT EXISTS idx_events_provider ON events(provider);
       CREATE TABLE IF NOT EXISTS sources (
         id INTEGER PRIMARY KEY,
         type TEXT NOT NULL,
@@ -47,6 +55,26 @@ export class Database {
       CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,
         value TEXT
+      );
+      CREATE TABLE IF NOT EXISTS oauth_tokens (
+        provider TEXT PRIMARY KEY,
+        access_token TEXT,
+        refresh_token TEXT,
+        expiry_epoch INTEGER
+      );
+      CREATE TABLE IF NOT EXISTS connector_configs (
+        provider TEXT PRIMARY KEY,
+        client_id TEXT,
+        client_secret TEXT,
+        redirect_uri TEXT,
+        scopes TEXT
+      );
+      CREATE TABLE IF NOT EXISTS views (
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        route TEXT NOT NULL,
+        state_json TEXT NOT NULL,
+        created_at TEXT DEFAULT (datetime('now'))
       );
     `)
   }
@@ -58,11 +86,11 @@ export class Database {
 
     const insert = this.db.prepare(`
       INSERT INTO events (
-        date, channel, campaign, impressions, clicks, spend, leads, opportunities, revenue
-      ) VALUES (@date, @channel, @campaign, @impressions, @clicks, @spend, @leads, @opportunities, @revenue)
+        date, channel, campaign, impressions, clicks, spend, leads, opportunities, revenue, provider, source_id
+      ) VALUES (@date, @channel, @campaign, @impressions, @clicks, @spend, @leads, @opportunities, @revenue, @provider, @sourceId)
     `)
     const tx = this.db.transaction((records: CampaignRow[]) => {
-      for (const rec of records) insert.run(rec)
+      for (const rec of records) insert.run({ ...rec, provider: 'csv', sourceId: filePath })
     })
 
     const normalized: CampaignRow[] = rows.map((r) => ({
@@ -79,6 +107,19 @@ export class Database {
 
     tx(normalized)
     return { inserted: normalized.length }
+  }
+
+  insertEventsNormalized(records: NormalizedEventRow[]) {
+    const insert = this.db.prepare(`
+      INSERT INTO events (
+        date, channel, campaign, impressions, clicks, spend, leads, opportunities, revenue, provider, source_id
+      ) VALUES (@date, @channel, @campaign, @impressions, @clicks, @spend, @leads, @opportunities, @revenue, @provider, @sourceId)
+    `)
+    const tx = this.db.transaction((rows: NormalizedEventRow[]) => {
+      for (const r of rows) insert.run(r)
+    })
+    tx(records)
+    return { inserted: records.length }
   }
 
   getSummaryMetrics(from: string, to: string) {
@@ -130,19 +171,83 @@ export class Database {
     ]
   }
 
-  getBudgetAdvice(from: string, to: string, budget: number) {
+  getBudgetAdvice(
+    from: string,
+    to: string,
+    budget: number,
+    options?: {
+      model?: 'roi' | 'cpl' | 'cac'
+      targetCpl?: number
+      targetCac?: number
+      minFloors?: Record<string, number>
+      maxCaps?: Record<string, number>
+      attribution?: 'last_touch' | 'first_touch' | 'linear' | 'time_decay'
+    }
+  ) {
     const channels = this.getChannelComparisons(from, to) as any[]
-    // Simple ROI-based allocation: proportional to revenue/spend (with floor)
-    const roiScores = channels.map((c) => ({
-      channel: c.channel,
-      score: c.spend > 0 ? c.revenue / c.spend : 0,
+
+    // Basic per-channel stats
+    const stats = channels.map((c) => ({
+      channel: c.channel as string,
+      spend: Number(c.spend || 0),
+      revenue: Number(c.revenue || 0),
+      leads: Number(c.leads || 0),
+      opportunities: Number(c.opportunities || 0),
     }))
-    const totalScore = roiScores.reduce((a, b) => a + b.score, 0)
-    const allocations = roiScores.map((r) => ({
-      channel: r.channel,
-      amount: totalScore > 0 ? (r.score / totalScore) * budget : budget / (roiScores.length || 1),
-    }))
-    return { budget, allocations }
+
+    // Select scoring model
+    const model = options?.model || 'roi'
+    const targetCpl = options?.targetCpl
+    const targetCac = options?.targetCac
+    const minFloors = options?.minFloors || {}
+    const maxCaps = options?.maxCaps || {}
+
+    const scores = stats.map((s) => {
+      let score = 0
+      if (model === 'roi') {
+        score = s.spend > 0 ? s.revenue / s.spend : 0
+      } else if (model === 'cpl') {
+        const cpl = s.leads > 0 ? s.spend / s.leads : Infinity
+        score = targetCpl ? (targetCpl / cpl) : (1 / cpl)
+      } else if (model === 'cac') {
+        const conversions = s.opportunities // proxy for acquisitions
+        const cac = conversions > 0 ? s.spend / conversions : Infinity
+        score = targetCac ? (targetCac / cac) : (1 / cac)
+      }
+      // Clamp negatives
+      if (!Number.isFinite(score) || score < 0) score = 0
+      return { channel: s.channel, score }
+    })
+
+    // Start with floors
+    const allocationsInit: Record<string, number> = {}
+    let remaining = budget
+    for (const ch of stats.map((s) => s.channel)) {
+      const floor = Number(minFloors[ch] || 0)
+      allocationsInit[ch] = floor
+      remaining -= floor
+    }
+    if (remaining < 0) remaining = 0
+
+    // Greedy allocation by score with caps
+    const byScore = [...scores].sort((a, b) => b.score - a.score)
+    const caps: Record<string, number> = {}
+    for (const ch of stats.map((s) => s.channel)) caps[ch] = Number(maxCaps[ch] || Infinity)
+
+    const allocations: Record<string, number> = { ...allocationsInit }
+    for (const s of byScore) {
+      if (remaining <= 0) break
+      const cap = caps[s.channel]
+      const current = allocations[s.channel] || 0
+      const room = Math.max(0, cap - current)
+      if (room <= 0) continue
+      const add = Math.min(remaining, room)
+      allocations[s.channel] = current + add
+      remaining -= add
+    }
+
+    const result = Object.entries(allocations).map(([channel, amount]) => ({ channel, amount }))
+    return { budget, allocations: result }
   }
 
   addCsvSource(filePath: string, mapping: Record<string, string>) {
@@ -178,5 +283,49 @@ export class Database {
   setSetting(key: string, value: string) {
     const stmt = this.db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`)
     stmt.run(key, value)
+  }
+
+  saveConnectorConfig(provider: string, cfg: { clientId: string; clientSecret: string; redirectUri: string; scopes: string[] }) {
+    const stmt = this.db.prepare(`INSERT INTO connector_configs (provider, client_id, client_secret, redirect_uri, scopes)
+      VALUES (@provider, @clientId, @clientSecret, @redirectUri, @scopes)
+      ON CONFLICT(provider) DO UPDATE SET client_id=excluded.client_id, client_secret=excluded.client_secret, redirect_uri=excluded.redirect_uri, scopes=excluded.scopes`)
+    stmt.run({ provider, ...cfg, scopes: cfg.scopes.join(' ') })
+    return { ok: true }
+  }
+
+  getConnectorConfig(provider: string) {
+    const row = this.db.prepare(`SELECT provider, client_id as clientId, client_secret as clientSecret, redirect_uri as redirectUri, scopes FROM connector_configs WHERE provider = ?`).get(provider) as any
+    if (!row) return null
+    return { ...row, scopes: String(row.scopes || '').split(' ').filter(Boolean) }
+  }
+
+  saveOAuthToken(provider: string, token: { accessToken: string; refreshToken?: string; expiryEpoch?: number }) {
+    const stmt = this.db.prepare(`INSERT INTO oauth_tokens (provider, access_token, refresh_token, expiry_epoch)
+      VALUES (@provider, @accessToken, @refreshToken, @expiryEpoch)
+      ON CONFLICT(provider) DO UPDATE SET access_token=excluded.access_token, refresh_token=excluded.refresh_token, expiry_epoch=excluded.expiry_epoch`)
+    stmt.run({ provider, ...token })
+    return { ok: true }
+  }
+
+  getOAuthToken(provider: string) {
+    return this.db.prepare(`SELECT provider, access_token as accessToken, refresh_token as refreshToken, expiry_epoch as expiryEpoch FROM oauth_tokens WHERE provider = ?`).get(provider)
+  }
+
+  createView(name: string, route: string, state: unknown) {
+    const stmt = this.db.prepare(`INSERT INTO views (name, route, state_json) VALUES (?, ?, ?)`)
+    const res = stmt.run(name, route, JSON.stringify(state))
+    return { id: Number(res.lastInsertRowid) }
+  }
+
+  listViews(route?: string) {
+    if (route) {
+      return this.db.prepare(`SELECT id, name, route, state_json as stateJson, created_at as createdAt FROM views WHERE route = ? ORDER BY created_at DESC`).all(route)
+    }
+    return this.db.prepare(`SELECT id, name, route, state_json as stateJson, created_at as createdAt FROM views ORDER BY created_at DESC`).all()
+  }
+
+  deleteView(id: number) {
+    this.db.prepare(`DELETE FROM views WHERE id = ?`).run(id)
+    return { ok: true }
   }
 }

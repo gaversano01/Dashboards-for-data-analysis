@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 export function DataSources() {
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -17,9 +17,9 @@ export function DataSources() {
   const [minutes, setMinutes] = useState<number>(0)
 
   // Load scheduler value on first render
-  useState(() => {
+  useEffect(() => {
     window.api.scheduler.get().then((r) => setMinutes(r.minutes))
-  })
+  }, [])
 
   const handleImport = async () => {
     const file = fileRef.current?.files?.[0]
@@ -40,7 +40,13 @@ export function DataSources() {
     <div style={{ display: 'grid', gap: 16 }}>
       <h2>Data Sources</h2>
       <div style={{ display: 'grid', gap: 8, maxWidth: 520 }}>
-        <input type="file" ref={fileRef} accept=".csv" />
+        <input type="file" ref={fileRef} accept=".csv" onDrop={(e) => {
+          e.preventDefault()
+          const file = e.dataTransfer.files?.[0]
+          if (file && fileRef.current) {
+            fileRef.current.files = e.dataTransfer.files as any
+          }
+        }} onDragOver={(e) => e.preventDefault()} />
         <details>
           <summary>Field Mapping</summary>
           <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: 8, alignItems: 'center' }}>

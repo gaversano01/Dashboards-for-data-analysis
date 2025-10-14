@@ -5,6 +5,7 @@ import { Compare } from './pages/Compare'
 import { Funnel } from './pages/Funnel'
 import { Budget } from './pages/Budget'
 import { DataSources } from './pages/DataSources'
+import { Connectors } from './pages/Connectors'
 
 function App() {
   return (
@@ -28,6 +29,9 @@ function App() {
             <li>
               <Link to="/data-sources">Data Sources</Link>
             </li>
+            <li>
+              <Link to="/connectors">Connectors</Link>
+            </li>
           </ul>
         </nav>
         <main style={{ flex: 1, padding: 16, overflow: 'auto' }}>
@@ -37,6 +41,7 @@ function App() {
             <Route path="/funnel" element={<Funnel />} />
             <Route path="/budget" element={<Budget />} />
             <Route path="/data-sources" element={<DataSources />} />
+            <Route path="/connectors" element={<Connectors />} />
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
           </Routes>
         </main>
