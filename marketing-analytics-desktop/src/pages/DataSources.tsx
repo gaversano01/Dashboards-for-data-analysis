@@ -15,10 +15,12 @@ export function DataSources() {
   })
   const [result, setResult] = useState<string | null>(null)
   const [minutes, setMinutes] = useState<number>(0)
+  const [sources, setSources] = useState<Array<{ id: number; type: string; filePath?: string }>>([])
 
   // Load scheduler value on first render
   useEffect(() => {
     window.api.scheduler.get().then((r) => setMinutes(r.minutes))
+    window.api.listSources().then(setSources as any)
   }, [])
 
   const handleImport = async () => {
@@ -47,6 +49,7 @@ export function DataSources() {
             fileRef.current.files = e.dataTransfer.files as any
           }
         }} onDragOver={(e) => e.preventDefault()} />
+        <small>Tip: A sample file is available at public/sample_campaigns.csv after packaging. In dev, pick a local CSV.</small>
         <details>
           <summary>Field Mapping</summary>
           <div style={{ display: 'grid', gridTemplateColumns: '160px 1fr', gap: 8, alignItems: 'center' }}>
@@ -60,6 +63,14 @@ export function DataSources() {
         </details>
         <button onClick={handleImport}>Import CSV</button>
         <button onClick={() => window.api.runAllSources().then((r) => setResult(`Auto-refresh imported ${r.totalImported} rows`))}>Run Auto-Refresh Now</button>
+        <details>
+          <summary>Configured Sources</summary>
+          <ul>
+            {sources.map((s) => (
+              <li key={s.id}>{s.type} {s.filePath ? `– ${s.filePath}` : ''}</li>
+            ))}
+          </ul>
+        </details>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <label>Auto-refresh every (minutes)</label>
           <input type="number" value={minutes} onChange={(e) => setMinutes(Number(e.target.value || 0))} style={{ width: 100 }} />

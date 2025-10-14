@@ -27,6 +27,17 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.invoke('metrics:funnel', { range }),
   budgetAdvice: (range: { from: string; to: string }, budget: number) =>
     ipcRenderer.invoke('budget:advice', { range, budget }),
+  queryMetrics: (payload: {
+    from: string
+    to: string
+    groupBy?: 'channel' | 'campaign' | 'date' | 'provider'
+    metrics: Array<'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'>
+    filters?: { channel?: string[]; campaign?: string[]; provider?: string[] }
+    orderBy?: { field: 'group' | 'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'; dir: 'asc' | 'desc' }
+    limit?: number
+  }) => ipcRenderer.invoke('metrics:query', payload),
+  distinctValues: (payload: { field: 'channel' | 'campaign' | 'provider'; from?: string; to?: string; q?: string; limit?: number }) =>
+    ipcRenderer.invoke('metrics:distinct', payload),
   views: {
     create: (name: string, route: string, state: unknown) => ipcRenderer.invoke('views:create', { name, route, state }),
     list: (route?: string) => ipcRenderer.invoke('views:list', route),

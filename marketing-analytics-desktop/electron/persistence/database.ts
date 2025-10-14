@@ -250,6 +250,103 @@ export class Database {
     return { budget, allocations: result }
   }
 
+  /**
+   * Flexible aggregation over the unified `events` table.
+   * Supports optional grouping, filters, ordering and limiting.
+   */
+  queryMetrics(params: {
+    from: string
+    to: string
+    groupBy?: 'channel' | 'campaign' | 'date' | 'provider'
+    metrics: Array<'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'>
+    filters?: { channel?: string[]; campaign?: string[]; provider?: string[] }
+    orderBy?: { field: 'group' | 'impressions' | 'clicks' | 'spend' | 'leads' | 'opportunities' | 'revenue'; dir: 'asc' | 'desc' }
+    limit?: number
+  }) {
+    const { from, to } = params
+    const allowedGroupBy = new Set(['channel', 'campaign', 'date', 'provider'] as const)
+    const hasGroup = !!params.groupBy && allowedGroupBy.has(params.groupBy)
+
+    const allowedMetrics = new Set(['impressions', 'clicks', 'spend', 'leads', 'opportunities', 'revenue'] as const)
+    const selectedMetrics = (params.metrics && params.metrics.length > 0)
+      ? params.metrics.filter((m) => allowedMetrics.has(m))
+      : ['impressions', 'clicks', 'spend', 'leads', 'opportunities', 'revenue']
+
+    // Build SELECT clause
+    const selectCols: string[] = []
+    if (hasGroup) selectCols.push(`${params.groupBy} as groupValue`)
+    for (const m of selectedMetrics) selectCols.push(`SUM(${m}) as ${m}`)
+
+    // Build WHERE clause
+    const where: string[] = ['date BETWEEN ? AND ?']
+    const values: any[] = [from, to]
+
+    const addInFilter = (col: 'channel' | 'campaign' | 'provider', list?: string[]) => {
+      if (list && list.length > 0) {
+        const placeholders = list.map(() => '?').join(',')
+        where.push(`${col} IN (${placeholders})`)
+        values.push(...list)
+      }
+    }
+    addInFilter('channel', params.filters?.channel)
+    addInFilter('campaign', params.filters?.campaign)
+    addInFilter('provider', params.filters?.provider)
+
+    // Base SQL
+    let sql = `SELECT ${selectCols.join(', ')} FROM events WHERE ${where.join(' AND ')}`
+    if (hasGroup) sql += ` GROUP BY ${params.groupBy}`
+
+    if (params.orderBy) {
+      const allowedOrderFields = new Set(['group', 'impressions', 'clicks', 'spend', 'leads', 'opportunities', 'revenue'] as const)
+      const field = params.orderBy.field
+      if (allowedOrderFields.has(field)) {
+        const fieldSql = field === 'group' ? (hasGroup ? 'groupValue' : null) : field
+        if (fieldSql) sql += ` ORDER BY ${fieldSql} ${params.orderBy.dir?.toUpperCase() === 'ASC' ? 'ASC' : 'DESC'}`
+      }
+    }
+
+    if (params.limit && Number.isFinite(params.limit) && params.limit! > 0) {
+      sql += ` LIMIT ${Math.floor(params.limit!)}
+      `
+    }
+
+    const stmt = this.db.prepare(sql)
+    const rows = stmt.all(...values) as any[]
+    if (hasGroup) {
+      return rows.map((r) => ({ group: String(r.groupValue), ...Object.fromEntries(selectedMetrics.map((m) => [m, Number(r[m] || 0)])) }))
+    }
+    // Ungrouped single row aggregate
+    const row = rows[0] || {}
+    return [{ ...Object.fromEntries(selectedMetrics.map((m) => [m, Number(row[m] || 0)])) }]
+  }
+
+  /** Return distinct values for a column to power filters */
+  distinctValues(params: { field: 'channel' | 'campaign' | 'provider'; from?: string; to?: string; q?: string; limit?: number }) {
+    const { field, from, to, q } = params
+    const allowed = new Set(['channel', 'campaign', 'provider'] as const)
+    if (!allowed.has(field)) return []
+    const where: string[] = []
+    const values: any[] = []
+    if (from && to) {
+      where.push('date BETWEEN ? AND ?')
+      values.push(from, to)
+    }
+    if (q) {
+      where.push(`${field} LIKE ?`)
+      values.push(`%${q}%`)
+    }
+    let sql = `SELECT DISTINCT ${field} as value FROM events`
+    if (where.length) sql += ` WHERE ${where.join(' AND ')}`
+    sql += ' ORDER BY value'
+    if (params.limit && Number.isFinite(params.limit) && params.limit! > 0) {
+      sql += ` LIMIT ${Math.floor(params.limit!)}
+      `
+    }
+    const stmt = this.db.prepare(sql)
+    const rows = stmt.all(...values) as any[]
+    return rows.map((r) => String(r.value)).filter(Boolean)
+  }
+
   addCsvSource(filePath: string, mapping: Record<string, string>) {
     const stmt = this.db.prepare(`INSERT INTO sources (type, file_path, mapping_json) VALUES ('csv', ?, ?)`)
     const res = stmt.run(filePath, JSON.stringify(mapping))
