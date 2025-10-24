@@ -59,7 +59,18 @@ export function DataSources() {
           </div>
         </details>
         <button onClick={handleImport}>Import CSV</button>
-        <button onClick={() => window.api.runAllSources().then((r) => setResult(`Auto-refresh imported ${r.totalImported} rows`))}>Run Auto-Refresh Now</button>
+        <button onClick={async () => {
+          const [csvRes, connRes] = await Promise.all([
+            window.api.runAllSources(),
+            window.api.connectors.ingestAll().catch(() => ({ totalInserted: 0 })),
+          ])
+          const total = Number(csvRes.totalImported || 0) + Number((connRes as any).totalInserted || 0)
+          setResult(`Auto-refresh imported ${total} rows`)
+        }}>Run Auto-Refresh Now</button>
+        <button onClick={async () => {
+          const res = await window.api.loadSampleData(60)
+          setResult(`Inserted ${res.inserted} sample rows`)
+        }}>Import Sample Data</button>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
           <label>Auto-refresh every (minutes)</label>
           <input type="number" value={minutes} onChange={(e) => setMinutes(Number(e.target.value || 0))} style={{ width: 100 }} />

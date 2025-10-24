@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, shell } from 'electron'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Database } from './persistence/database'
+import { ingestProvider, listConnectorStatuses, runAllConnectors } from './connectors/ingestion'
 
 const __dirnameResolved = path.dirname(fileURLToPath(import.meta.url))
 
@@ -62,9 +63,17 @@ function registerIpcHandlers(db: Database) {
     return db.getFunnel(payload.range.from, payload.range.to)
   })
 
-  ipcMain.handle('budget:advice', async (_e, payload: { range: { from: string; to: string }; budget: number }) => {
-    return db.getBudgetAdvice(payload.range.from, payload.range.to, payload.budget)
+  ipcMain.handle('budget:advice', async (_e, payload: { range: { from: string; to: string }; budget: number; options?: any }) => {
+    return db.getBudgetAdvice(payload.range.from, payload.range.to, payload.budget, payload.options)
   })
+
+  // Connectors ingestion & status
+  ipcMain.handle('connector:ingestOne', async (_e, payload: { provider: string; since?: string; until?: string }) => {
+    return ingestProvider(db, payload.provider as any, payload.since, payload.until)
+  })
+  ipcMain.handle('connector:ingestAll', async () => runAllConnectors(db))
+  ipcMain.handle('connector:statusOne', async (_e, provider: string) => listConnectorStatuses(db).find((s) => s.provider === (provider as any)) ?? { provider, lastSync: null })
+  ipcMain.handle('connector:statusAll', async () => listConnectorStatuses(db))
 
   // Views persistence
   ipcMain.handle('views:create', async (_e, payload: { name: string; route: string; state: unknown }) => db.createView(payload.name, payload.route, payload.state))
@@ -74,6 +83,12 @@ function registerIpcHandlers(db: Database) {
   ipcMain.handle('app:openExternal', async (_e, url: string) => {
     await shell.openExternal(url)
     return true
+  })
+
+  // Sample data loader
+  ipcMain.handle('db:loadSampleData', async (_e, payload?: { days?: number }) => {
+    const days = Number(payload?.days || 60)
+    return db.loadSampleData(days)
   })
 
   ipcMain.handle('scheduler:set', async (_e, payload: { minutes: number }) => {
@@ -86,6 +101,8 @@ function registerIpcHandlers(db: Database) {
       refreshTimer = setInterval(() => {
         try {
           database?.runAllSources()
+          // Also run provider connectors
+          if (database) void runAllConnectors(database)
         } catch (err) {
           // ignore periodic errors
         }
@@ -114,6 +131,7 @@ app.whenReady().then(async () => {
     refreshTimer = setInterval(() => {
       try {
         database?.runAllSources()
+        if (database) void runAllConnectors(database)
       } catch {}
     }, minutes * 60 * 1000)
   }
