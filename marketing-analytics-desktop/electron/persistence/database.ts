@@ -1,6 +1,7 @@
 import DatabaseSql from 'better-sqlite3'
 import fs from 'node:fs'
 import Papa from 'papaparse'
+import dayjs from 'dayjs'
 
 export type CampaignRow = {
   date: string
@@ -272,6 +273,61 @@ export class Database {
       }
     }
     return { totalImported }
+  }
+
+  // Settings helpers for connector last sync timestamps
+  getConnectorLastSync(provider: string): string | null {
+    return this.getSetting(`lastSync:${provider}`)
+  }
+
+  setConnectorLastSync(provider: string, isoDate: string) {
+    this.setSetting(`lastSync:${provider}`, isoDate)
+  }
+
+  // Optional: load randomized sample data for quick demos
+  loadSampleData(days: number = 60) {
+    const channels = ['google_ads', 'meta', 'tiktok', 'adroll', 'linkedin', 'email', 'organic', 'direct']
+    const today = dayjs().startOf('day')
+    const start = today.subtract(days - 1, 'day')
+
+    const records: NormalizedEventRow[] = []
+    for (let i = 0; i < days; i++) {
+      const date = start.add(i, 'day').format('YYYY-MM-DD')
+      for (const ch of channels) {
+        const base = this.hashString(ch) % 100
+        const season = 1 + 0.2 * Math.sin(i / 7)
+        const spend = Math.max(0, Math.round((50 + base) * season + Math.random() * 40))
+        const clicks = Math.round(spend * (0.8 + Math.random() * 0.6))
+        const impressions = clicks * (10 + (this.hashString(date + ch) % 5))
+        const leads = Math.round(clicks * (0.05 + Math.random() * 0.02))
+        const opportunities = Math.round(leads * (0.2 + Math.random() * 0.2))
+        const revenue = Math.round(spend * (1.2 + (base % 30) / 20 + Math.random()))
+        records.push({
+          date,
+          channel: ch,
+          campaign: `${ch}-campaign-${(i % 5) + 1}`,
+          impressions,
+          clicks,
+          spend,
+          leads,
+          opportunities,
+          revenue,
+          provider: 'sample',
+          sourceId: 'sample-loader',
+        })
+      }
+    }
+    const res = this.insertEventsNormalized(records)
+    return res
+  }
+
+  private hashString(input: string): number {
+    let hash = 0
+    for (let i = 0; i < input.length; i++) {
+      hash = (hash << 5) - hash + input.charCodeAt(i)
+      hash |= 0
+    }
+    return Math.abs(hash)
   }
 
   getSetting(key: string): string | null {
